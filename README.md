@@ -24,7 +24,7 @@ https://www.baaqmd.gov/about-air-quality/current-air-quality/air-monitoring-data
 Water levels:
 https://alert.valleywater.org/map?p=map
 
-Running the script will return either a "levels normal" message or a detailed description of what has triggered an alert. The `config.toml` file will tell the monitor what stations to look at for information. Here is an example:
+The monitor reports readings above the alert threshold and lists offline sensors separately. It reports normal levels when there are no alerts. The `config.toml` file will tell the monitor what stations to look at for information. Here is an example:
 
 ```
 service:
@@ -93,6 +93,20 @@ If neither `watershed` nor `station_ids` are provided, then all stations are mon
 | station_ids | The IDs of the stations to monitor. **Optional** |
 
 The `zones` are manitory along with the `name` attribute of the zone. The `station_ids` are optional. If no station IDs are provided, all stations within that zone will be monitored.
+
+## Offline sensors
+
+A water gauge is offline when its timestamp is missing or more than 24 hours old.
+Stale readings never trigger a flood warning. Air quality reports can arrive late,
+so the monitor checks yesterday's readings if today's are unavailable. It reports
+a station as offline only when neither day has a valid AQI reading.
+
+The monitor also reports configured station IDs missing from the feed. When
+monitoring a whole zone or watershed without IDs, it can only check stations
+that appear in the feed.
+
+An outage or recovery triggers the usual notification process. An unchanged
+outage alone does not trigger another email.
 
 ## Adding new data sources
 

@@ -1,4 +1,4 @@
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from urllib.parse import urljoin
 
 import requests
@@ -27,41 +27,51 @@ class valleywater(DataSource):
         return results
 
     def get_water_stations(self, watershed=None, station_ids=None) -> list[dict]:
-        all_stations = self.load_water_stations()
+        online, _ = self._partition_stations(watershed, station_ids)
+        return online
 
+    def _partition_stations(
+        self, watershed=None, station_ids=None
+    ) -> tuple[list[dict], list[dict]]:
         if watershed is None:
             watershed = getattr(self, "watershed", None)
-
         if station_ids is None:
             station_ids = getattr(self, "station_ids", None)
 
-        stations = []
-        for station in all_stations:
-            # If the timestamp is None, there's something wrong with the station and we should skip it.
-            if station["timestamp"] is None:
-                continue
-
-            # If the station was last updated over 24 hours ago, skip it.
+        selected = {}
+        for station in self.load_water_stations():
+            gage_id = station["gageId"]
             if (
-                datetime.now(UTC) - datetime.fromisoformat(station["timestamp"])
-            ).total_seconds() > 60 * 60 * 24:
-                continue
+                (watershed is None and station_ids is None)
+                or (station_ids is not None and gage_id in station_ids)
+                or (watershed is not None and station["watershed"] == watershed)
+            ):
+                selected[gage_id] = station
 
-            if watershed is None and station_ids is None:
-                stations.append(station)
+        # Explicitly configured gauges can disappear from the feed entirely.
+        for gage_id in station_ids or []:
+            selected.setdefault(
+                gage_id, {"gageId": gage_id, "name": f"Gauge {gage_id}"}
+            )
 
-            if station_ids is not None:
-                if station["gageId"] in station_ids:
-                    stations.append(station)
-            if watershed is not None:
-                if station["watershed"] == watershed:
-                    stations.append(station)
-
-        return stations
+        online, offline = [], []
+        cutoff = datetime.now(UTC) - timedelta(days=1)
+        for station in selected.values():
+            timestamp = station.get("timestamp")
+            if not timestamp or datetime.fromisoformat(timestamp) < cutoff:
+                offline.append({**station, "severity_label": "Offline"})
+            else:
+                online.append(station)
+        return online, offline
 
     def get_water_stations_above_threshold(
         self, watershed=None, station_ids=None, above_threshold=1
     ) -> list[dict]:
+        stations = self.get_water_stations(watershed=watershed, station_ids=station_ids)
+        return self._above_threshold(stations, above_threshold)
+
+    @staticmethod
+    def _above_threshold(stations: list[dict], above_threshold: int) -> list[dict]:
         water_severity = {
             0: "Normal",
             1: "Take Action",
@@ -69,8 +79,6 @@ class valleywater(DataSource):
             3: "Moderate Flooding",
             4: "Major Flooding",
         }
-
-        stations = self.get_water_stations(watershed=watershed, station_ids=station_ids)
 
         stations_above_threshold = []
         for station in stations:
@@ -100,7 +108,10 @@ class valleywater(DataSource):
         return stations_above_threshold
 
     def get_status(self) -> dict:
-        water_stations = self.get_water_stations_above_threshold()
+        online, offline = self._partition_stations()
+        water_stations = self._above_threshold(online, above_threshold=1)
+
+        message = ""
 
         alerts = []
         hash_strings = []
@@ -120,7 +131,14 @@ class valleywater(DataSource):
                 hash_strings.append(
                     f"{station['name']}{station['watershed']}{station['severity_label']}"
                 )
-        else:
+        if offline:
+            message += "The following water level sensors are offline:\n"
+            for station in offline:
+                message += f"  {station['name']} (ID: {station['gageId']})\n"
+                alerts.append(station)
+                hash_strings.append(f"offline:{station['gageId']}")
+
+        if not alerts:
             message = "Water levels normal."
             hash_strings.append("normal")
 
